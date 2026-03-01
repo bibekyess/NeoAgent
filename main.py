@@ -1,7 +1,7 @@
 from openai import OpenAI
 from dotenv import load_dotenv
 import os
-from neocrew.tools import weather_tool_schema, get_temperature
+from neocrew.tools import weather_tool_schema, get_temperature  # noqa: F401  # needed later
 from neocrew.agent import NeoAgent
 
 load_dotenv()
@@ -15,26 +15,21 @@ load_dotenv()
 # Rate limitations occur in these free models so just comment out and run other one if one have some limitations error
 # default_model="arcee-ai/trinity-large-preview:free"
 # default_model="z-ai/glm-4.5-air:free"
-default_model="stepfun/step-3.5-flash:free"
+default_model = "stepfun/step-3.5-flash:free"
 
 base_url = os.getenv("ONPREMISE_VLLM_URL", "https://openrouter.ai/api/v1")
-model= os.getenv("ONPREMISE_VLLM_MODEL", default_model)
-api_key=os.getenv("OPEN_ROUTER_API_KEY", "")
+model = os.getenv("ONPREMISE_VLLM_MODEL", default_model)
+api_key = os.getenv("OPEN_ROUTER_API_KEY", "")
 
-client = OpenAI(
-            base_url=base_url,
-            api_key=api_key
-        )
+client = OpenAI(base_url=base_url, api_key=api_key)
 
 # query = "What is the temperature in Seoul right now?"
 query = "What is the stock price of apple right now?"
 
-messages = [{ "role": "user", "content": query }]
+messages = [{"role": "user", "content": query}]
 
 completion = client.chat.completions.create(
-    model=model,
-    messages=messages,
-    tools = [ weather_tool_schema ]
+    model=model, messages=messages, tools=[weather_tool_schema]
 )
 
 # print(completion.choices)
@@ -46,15 +41,15 @@ print(completion.choices[0].message.content)
 
 
 personal_agent = NeoAgent(
-    client = client,
+    client=client,
     model=model,
     system="You are a helpful assistant developed by NeoALI",
-    tools = [weather_tool_schema]
+    tools=[weather_tool_schema],
 )
 
 
 response = personal_agent(query)
 
-print(f'Messages Logs: {personal_agent.messages}')
-print('-------------------------------')
-print(f'Jarvis Agent: {response}')
+print(f"Messages Logs: {personal_agent.messages}")
+print("-------------------------------")
+print(f"Jarvis Agent: {response}")

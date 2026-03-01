@@ -23,8 +23,7 @@ weather_tool_schema = {
                     "description": "The city to get the temperature for.",
                 }
             },
-            "required": ["city"]
-        }
-    }
+            "required": ["city"],
+        },
+    },
 }
-

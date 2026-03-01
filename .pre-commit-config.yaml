@@ -1,0 +1,42 @@
+repos:
+  # To make sure your uv.lock file is up to date even if your pyproject.toml file was changed
+  # Also, to keep a requirements.txt file in sync with your uv.lock file
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    # uv version.
+    rev: 0.10.7
+    hooks:
+      - id: uv-lock
+
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # Ruff version.
+    rev: v0.15.4
+    hooks:
+      # Run the linter.
+      - id: ruff-check
+        # To avoid running in jupyter notebooks
+        types_or: [ python, pyi ]
+        args: [--ignore, F401]  # Hook ignores F401 globally
+
+        # args: [ --fix ] # Fix is avoided for avoiding confusion, make sure if turned on, make sure Ruff's lint hook should be placed before Ruff's formatter hook, and before Black, isort, and other formatting tool
+      # Run the formatter.
+      - id: ruff-format
+        types_or: [ python, pyi ]      
+
+  # Commit messages (commitlint) with a specific consistent format
+  - repo: https://github.com/opensource-nepal/commitlint
+    rev: v1.13.3 
+    hooks:
+      - id: commitlint
+
+
+  # Type checking
+  # - repo: https://github.com/pre-commit/mirrors-mypy
+  #   rev: v1.19.1
+  #   hooks:
+  #     - id: mypy
+  #       args: [--strict]
+
+        # Later lets be more stricter
+        # args: [--strict, --disallow-untyped-calls, --disallow-untyped-defs, --disallow-incomplete-defs, --warn-return-any]
+
