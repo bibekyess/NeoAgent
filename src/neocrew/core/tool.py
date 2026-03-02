@@ -3,19 +3,24 @@ Tool System
 
 This module provides the infrastructure for registering and executing tools
 that LLMs can call. The key innovation is automatic schema generation from
-Python function signatures, eliminating the need to manually write JSON schemas.
+Python function signatures using Pydantic, eliminating the need to manually
+write JSON schemas while providing robust type coercion and validation.
 
 Key concepts:
-- Tool: A wrapper around a Python function with auto-generated schema
+- Tool: A wrapper around a Python function with auto-generated Pydantic model
 - ToolRegistry: A registry for looking up tools by name
 - @tool decorator: Marks a function as a tool and auto-generates its schema
+
+Why Pydantic?
+- Automatic type coercion (e.g., "123" -> 123 for int params)
+- Validation with clear error messages
+- JSON Schema generation for LLM compatibility
+- Serialization/deserialization handling
 """
 
 import inspect
-import json
-from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
-
+from pydantic import BaseModel, Field, create_model
 from neocrew.core.llm import ToolDefinition
 
 
@@ -23,32 +28,60 @@ from neocrew.core.llm import ToolDefinition
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-@dataclass
 class Tool:
     """
-    Represents a callable tool with its schema definition.
+    Represents a callable tool with its Pydantic-powered schema definition.
 
     A Tool wraps a Python function and provides:
     1. The callable function itself
-    2. A JSON schema describing its parameters (for the LLM)
-    3. Metadata like name and description
+    2. A Pydantic model for parameter validation and coercion
+    3. JSON Schema for LLM compatibility
+    4. Metadata like name and description
 
     The schema is automatically generated from the function's type hints
-    and docstring, following the OpenAI function calling format.
+    and docstring using Pydantic, ensuring type safety and validation.
 
     Attributes:
         name: Unique identifier for the tool
         description: What the tool does (extracted from docstring)
         function: The actual Python function to call
-        schema: JSON Schema describing the parameters
+        param_model: Pydantic model for parameter validation
         is_async: Whether the function is async (coroutine)
     """
 
-    name: str
-    description: str
-    function: Callable[..., Any]
-    schema: dict[str, Any]
-    is_async: bool = False
+    def __init__(
+        self,
+        name: str,
+        description: str,
+        function: Callable[..., Any],
+        param_model: type[BaseModel],
+        is_async: bool = False,
+    ) -> None:
+        """
+        Initialize a Tool instance.
+
+        Args:
+            name: Unique identifier for the tool
+            description: What the tool does
+            function: The Python function to call
+            param_model: Pydantic model for parameter validation
+            is_async: Whether the function is async
+        """
+        self.name = name
+        self.description = description
+        self.function = function
+        self.param_model = param_model
+        self.is_async = is_async
+
+    @property
+    def schema(self) -> dict[str, Any]:
+        """
+        Get the JSON Schema for this tool's parameters.
+
+        This is generated from the Pydantic model and is compatible
+        with OpenAI's function calling format.
+        """
+        return self.param_model.model_json_schema()
 
     def to_tool_definition(self) -> ToolDefinition:
         """Convert to the format expected by LLM providers."""
@@ -58,12 +91,38 @@ class Tool:
             parameters=self.schema,
         )
 
+    def validate_and_coerce(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """
+        Validate and coerce arguments using Pydantic.
+
+        This ensures:
+        - Type coercion (e.g., "123" -> 123 for int params)
+        - Validation (e.g., required fields are present)
+        - Clear error messages for invalid inputs
+
+        Args:
+            arguments: Raw arguments from LLM (usually parsed JSON)
+
+        Returns:
+            Validated and coerced arguments
+
+        Raises:
+            ValueError: If validation fails (with clear error message)
+        """
+        try:
+            validated = self.param_model(**arguments)
+            return validated.model_dump()
+        except Exception as e:
+            raise ValueError(f"Invalid arguments for tool '{self.name}': {e}") from e
+
     async def execute(self, **kwargs: Any) -> str:
         """
         Execute the tool with the given arguments.
 
-        This method handles both sync and async functions automatically.
-        The result is always converted to a string for the LLM.
+        This method:
+        1. Validates and coerces arguments using Pydantic
+        2. Calls the function (sync or async)
+        3. Returns the result as a string
 
         Args:
             **kwargs: The arguments to pass to the function
@@ -71,10 +130,14 @@ class Tool:
         Returns:
             String representation of the function result
         """
+        # Validate and coerce arguments
+        validated_kwargs = self.validate_and_coerce(kwargs)
+
+        # Execute the function
         if self.is_async:
-            result = await self.function(**kwargs)
+            result = await self.function(**validated_kwargs)
         else:
-            result = self.function(**kwargs)
+            result = self.function(**validated_kwargs)
         return str(result)
 
 
@@ -161,29 +224,32 @@ class ToolRegistry:
 
 def _create_tool_from_function(func: Callable[..., Any]) -> Tool:
     """
-    Create a Tool instance from a Python function.
+    Create a Tool instance from a Python function using Pydantic.
 
-    This function uses Python's inspect module to:
-    1. Get the function name
-    2. Extract the docstring as description
-    3. Analyze type hints to build a JSON schema
-    4. Detect if the function is async
+    This function:
+    1. Gets the function name and docstring
+    2. Creates a Pydantic model from the function's signature
+    3. Detects if the function is async
+
+    The Pydantic model provides:
+    - Automatic type coercion
+    - Validation with clear error messages
+    - JSON Schema generation for LLM compatibility
 
     Args:
         func: The function to convert
 
     Returns:
-        A Tool instance with auto-generated schema
+        A Tool instance with Pydantic-powered validation
     """
     # Get function metadata
     name = func.__name__
     description = (func.__doc__ or "").strip()
     is_async = inspect.iscoroutinefunction(func)
 
-    # Build JSON schema from type hints
+    # Build Pydantic model fields from function signature
     signature = inspect.signature(func)
-    properties: dict[str, Any] = {}
-    required: list[str] = []
+    fields: dict[str, Any] = {}
 
     for param_name, param in signature.parameters.items():
         # Skip 'self' and 'cls' for methods
@@ -192,77 +258,33 @@ def _create_tool_from_function(func: Callable[..., Any]) -> Tool:
 
         # Get the parameter's type annotation
         param_type = param.annotation
+        if param_type is inspect.Parameter.empty:
+            # No type hint - default to Any
+            param_type = Any
 
-        # Convert Python types to JSON schema types
-        json_type = _python_type_to_json_schema(param_type)
+        # Handle default values
+        if param.default is not inspect.Parameter.empty:
+            # Parameter has a default value
+            fields[param_name] = (param_type, param.default)
+        else:
+            # Required parameter
+            fields[param_name] = (param_type, ...)
 
-        # Add to properties
-        properties[param_name] = json_type
-
-        # If no default value, it's required
-        if param.default is inspect.Parameter.empty:
-            required.append(param_name)
-
-    schema = {
-        "type": "object",
-        "properties": properties,
-        "required": required,
-    }
+    # Create the Pydantic model dynamically
+    # This model will be used for validation and schema generation
+    param_model = create_model(
+        f"{name}_params",  # Model name
+        __doc__=f"Parameters for {name} tool",
+        **fields,
+    )
 
     return Tool(
         name=name,
         description=description,
         function=func,
-        schema=schema,
+        param_model=param_model,
         is_async=is_async,
     )
-
-
-def _python_type_to_json_schema(py_type: Any) -> dict[str, Any]:
-    """
-    Convert a Python type annotation to a JSON Schema type definition.
-
-    This is a simplified mapping that handles common types.
-    For production use, you might want to use a library like pydantic.
-
-    Args:
-        py_type: A Python type annotation
-
-    Returns:
-        A JSON Schema type definition dictionary
-    """
-    # Handle string types
-    if py_type is str:
-        return {"type": "string"}
-
-    # Handle integer types
-    if py_type is int:
-        return {"type": "integer"}
-
-    # Handle float types
-    if py_type is float:
-        return {"type": "number"}
-
-    # Handle boolean types
-    if py_type is bool:
-        return {"type": "boolean"}
-
-    # Handle list/array types
-    origin = getattr(py_type, "__origin__", None)
-    if origin is list:
-        return {"type": "array"}
-
-    # Handle Optional types (Union with None)
-    if origin is not None:
-        args = getattr(py_type, "__args__", ())
-        if type(None) in args:
-            # It's an Optional type - use the non-None type
-            non_none = [a for a in args if a is not type(None)]
-            if non_none:
-                return _python_type_to_json_schema(non_none[0])
-
-    # Default to string for unknown types
-    return {"type": "string"}
 
 
 def tool(func: F) -> F:
