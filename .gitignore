@@ -215,5 +215,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Customized vscode settings
+# Customized IDE settings
 .vscode
+.qoder

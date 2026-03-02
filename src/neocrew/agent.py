@@ -7,7 +7,7 @@ class NeoAgent:
     def __init__(
         self, client: OpenAI, model: str, system: str = "", tools: list | None = None
     ) -> None:
-        self.client = client
+        self.client: OpenAI = client
         self.model = model
         self.tools = tools if tools is not None else []
         self.messages: list = []
