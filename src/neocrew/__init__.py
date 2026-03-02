@@ -30,6 +30,8 @@ from neocrew.core.llm import (
     ToolDefinition,
     LLMResponse,
     LLMError,
+    LLMRateLimitError,
+    LLMAuthenticationError,
 )
 from neocrew.core.tool import Tool, ToolRegistry, tool, is_tool_function
 from neocrew.core.memory import Memory, InMemoryStorage
@@ -52,6 +54,8 @@ __all__ = [
     "ToolDefinition",
     "LLMResponse",
     "LLMError",
+    "LLMRateLimitError",
+    "LLMAuthenticationError",
     # Tool system
     "Tool",
     "ToolRegistry",

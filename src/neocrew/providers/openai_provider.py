@@ -17,7 +17,7 @@ Why use this provider?
 - Works with any OpenAI-compatible API
 """
 
-from typing import Any
+from typing import Any, AsyncIterator
 
 from openai import OpenAI, AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -140,10 +140,9 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[ChatMessage],
         tools: list[ToolDefinition] | None = None,
-        stream: bool = False,
     ) -> LLMResponse:
         """
-        Send a chat request to the OpenAI API.
+        Send a chat request to the OpenAI API (non-streaming).
 
         This method:
         1. Converts neocrew messages to OpenAI format
@@ -154,7 +153,6 @@ class OpenAIProvider(LLMProvider):
         Args:
             messages: List of conversation messages
             tools: Optional list of tools the model can use
-            stream: Whether to stream the response (not yet implemented)
 
         Returns:
             LLMResponse containing the model's response
@@ -164,11 +162,6 @@ class OpenAIProvider(LLMProvider):
             LLMRateLimitError: If rate limited
             LLMAuthenticationError: If authentication fails
         """
-        if stream:
-            raise NotImplementedError(
-                "Streaming not yet implemented for OpenAIProvider"
-            )
-
         # Convert messages to OpenAI format
         openai_messages = [_convert_message_to_openai(m) for m in messages]
 
@@ -188,6 +181,69 @@ class OpenAIProvider(LLMProvider):
 
             # Convert response back to neocrew format
             return _convert_openai_response_to_neocrew(response)
+
+        except Exception as e:
+            # Convert OpenAI errors to our error types
+            error_message = str(e).lower()
+            if "rate limit" in error_message:
+                raise LLMRateLimitError(f"Rate limited by OpenAI: {e}") from e
+            elif "authentication" in error_message or "api key" in error_message:
+                raise LLMAuthenticationError(f"Authentication failed: {e}") from e
+            else:
+                raise LLMError(f"OpenAI API error: {e}") from e
+
+    async def chat_stream(
+        self,
+        messages: list[ChatMessage],
+        tools: list[ToolDefinition] | None = None,
+    ) -> AsyncIterator[str]:
+        """
+        Send a chat request to the OpenAI API with streaming.
+
+        This method streams the response token by token as they're generated
+        by the LLM. This is useful for real-time UIs where you want to show
+        the response as it's being generated.
+
+        Args:
+            messages: List of conversation messages
+            tools: Optional list of tools the model can use
+
+        Yields:
+            Text chunks (tokens) as they arrive from the LLM.
+
+        Raises:
+            LLMError: If the API call fails
+            LLMRateLimitError: If rate limited
+            LLMAuthenticationError: If authentication fails
+
+        Note:
+            Tool calls are not supported in streaming mode. If you need
+            tool calling, use the non-streaming chat() method instead.
+        """
+        # Tool calls not supported in streaming mode
+        if tools:
+            raise NotImplementedError(
+                "Tool calling is not supported in streaming mode. "
+                "Use chat() instead if you need tool calling."
+            )
+
+        # Convert messages to OpenAI format
+        openai_messages = [_convert_message_to_openai(m) for m in messages]
+
+        try:
+            # Make the streaming API call
+            stream = await self._async_client.chat.completions.create(
+                model=self._model,
+                messages=openai_messages,
+                stream=True,
+            )
+
+            # Yield each chunk as it arrives
+            async for chunk in stream:
+                # Extract the content from the chunk
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    yield delta.content
 
         except Exception as e:
             # Convert OpenAI errors to our error types

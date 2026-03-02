@@ -19,7 +19,7 @@ Design philosophy:
 """
 
 import asyncio
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 from neocrew.core.llm import (
     LLMProvider,
@@ -145,6 +145,49 @@ class Agent:
 
         # Execute the conversation loop
         return await self._execute_loop()
+
+    async def run_stream(self, message: str) -> AsyncIterator[str]:
+        """
+        Run the agent with streaming response.
+
+        This method streams the response token by token as they're generated
+        by the LLM. This is useful for real-time UIs where you want to show
+        the response as it's being generated.
+
+        Note: Tool calling is not supported in streaming mode. If the agent
+        has tools registered, this method will not use them.
+
+        Args:
+            message: The user's input message
+
+        Yields:
+            Text chunks (tokens) as they arrive from the LLM.
+
+        Example:
+            async for chunk in agent.run_stream("Tell me a story"):
+                print(chunk, end="", flush=True)
+        """
+        # Add user message to memory
+        self.memory.add_message(role="user", content=message)
+
+        # Get conversation history
+        messages = self.memory.get_messages()
+
+        # Stream the response
+        full_response = ""
+        try:
+            async for chunk in self.provider.chat_stream(messages=messages):
+                full_response += chunk
+                yield chunk
+
+            # Add the complete response to memory
+            self.memory.add_message(role="assistant", content=full_response)
+
+        except LLMError as e:
+            # Handle LLM errors gracefully
+            error_msg = f"I encountered an error: {e}"
+            self.memory.add_message(role="assistant", content=error_msg)
+            yield error_msg
 
     async def _execute_loop(self) -> str:
         """

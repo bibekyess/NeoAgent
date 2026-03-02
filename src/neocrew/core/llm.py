@@ -14,7 +14,7 @@ Why this abstraction matters:
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Literal, Protocol
 
 
 @dataclass
@@ -125,6 +125,15 @@ class LLMResponse:
     raw_response: Any | None = None
 
 
+# Type alias for streaming chunks
+class StreamChunk(Protocol):
+    """Protocol for streaming response chunks."""
+
+    content: str
+    is_tool_call: bool = False
+    tool_call: ToolCall | None = None
+
+
 class LLMProvider(ABC):
     """
     Abstract base class for LLM providers.
@@ -148,26 +157,53 @@ class LLMProvider(ABC):
         self,
         messages: list[ChatMessage],
         tools: list[ToolDefinition] | None = None,
-        stream: bool = False,
-    ) -> LLMResponse | AsyncIterator[str]:
+    ) -> LLMResponse:
         """
-        Send a chat request to the LLM.
+        Send a chat request to the LLM (non-streaming).
 
-        This is the core method that all providers must implement. It handles
-        converting our universal format to the provider's native format,
+        This is the core method for getting a complete response from the LLM.
+        It handles converting our universal format to the provider's native format,
         making the API call, and converting the response back.
 
         Args:
             messages: List of conversation messages
             tools: Optional list of tools the LLM can use
-            stream: If True, return an async iterator of text chunks
 
         Returns:
-            Either an LLMResponse (non-streaming) or an AsyncIterator[str]
-            that yields text chunks as they arrive (streaming).
+            An LLMResponse containing the complete response from the LLM.
 
         Raises:
             LLMError: If the API call fails or returns an error
+        """
+        pass
+
+    @abstractmethod
+    async def chat_stream(
+        self,
+        messages: list[ChatMessage],
+        tools: list[ToolDefinition] | None = None,
+    ) -> AsyncIterator[str]:
+        """
+        Send a chat request to the LLM with streaming.
+
+        This method streams the response token by token as they're generated
+        by the LLM. This is useful for real-time UIs where you want to show
+        the response as it's being generated.
+
+        Args:
+            messages: List of conversation messages
+            tools: Optional list of tools the LLM can use
+
+        Yields:
+            Text chunks (tokens) as they arrive from the LLM.
+
+        Raises:
+            LLMError: If the API call fails or returns an error
+
+        Note:
+            Tool calls during streaming are not yet supported. If the model
+            wants to call tools, it will need to be handled via the
+            non-streaming chat() method.
         """
         pass
 
