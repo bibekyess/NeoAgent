@@ -34,6 +34,10 @@ from neocrew.core.llm import (
 )
 
 
+# Type alias for streaming events
+StreamEvent = str | LLMResponse  # Either text chunk or complete tool call response
+
+
 class OpenAIProvider(LLMProvider):
     """
     LLM provider for OpenAI and OpenAI-compatible APIs.
@@ -196,54 +200,115 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[ChatMessage],
         tools: list[ToolDefinition] | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         """
         Send a chat request to the OpenAI API with streaming.
 
         This method streams the response token by token as they're generated
-        by the LLM. This is useful for real-time UIs where you want to show
-        the response as it's being generated.
+        by the LLM. It supports both text streaming and tool calling.
+
+        For text responses, yields string chunks as they arrive.
+        For tool calls, accumulates the tool call data and yields a complete
+        LLMResponse when the tool call is fully received.
 
         Args:
             messages: List of conversation messages
             tools: Optional list of tools the model can use
 
         Yields:
-            Text chunks (tokens) as they arrive from the LLM.
+            - str: Text chunks for regular responses
+            - LLMResponse: Complete response containing tool calls
 
         Raises:
             LLMError: If the API call fails
             LLMRateLimitError: If rate limited
             LLMAuthenticationError: If authentication fails
 
-        Note:
-            Tool calls are not supported in streaming mode. If you need
-            tool calling, use the non-streaming chat() method instead.
+        Example:
+            async for event in provider.chat_stream(messages, tools):
+                if isinstance(event, str):
+                    print(event, end="")  # Text chunk
+                else:
+                    # LLMResponse with tool calls
+                    for tc in event.tool_calls:
+                        print(f"Tool call: {tc.name}")
         """
-        # Tool calls not supported in streaming mode
-        if tools:
-            raise NotImplementedError(
-                "Tool calling is not supported in streaming mode. "
-                "Use chat() instead if you need tool calling."
-            )
-
         # Convert messages to OpenAI format
         openai_messages = [_convert_message_to_openai(m) for m in messages]
+
+        # Convert tools to OpenAI format
+        openai_tools = None
+        if tools:
+            openai_tools = [tool.to_openai_format() for tool in tools]
 
         try:
             # Make the streaming API call
             stream = await self._async_client.chat.completions.create(
                 model=self._model,
                 messages=openai_messages,
+                tools=openai_tools,
+                tool_choice="auto" if openai_tools else None,
                 stream=True,
             )
 
-            # Yield each chunk as it arrives
+            # Accumulate data during streaming
+            content_parts: list[str] = []
+            # Tool call accumulation: {index -> {id, name, arguments}}
+            tool_call_accumulator: dict[int, dict[str, Any]] = {}
+            has_tool_calls = False
+
             async for chunk in stream:
-                # Extract the content from the chunk
                 delta = chunk.choices[0].delta
+
+                # Handle text content
                 if delta.content:
+                    content_parts.append(delta.content)
                     yield delta.content
+
+                # Handle tool calls (accumulate chunks)
+                if delta.tool_calls:
+                    has_tool_calls = True
+                    for tc_delta in delta.tool_calls:
+                        index = tc_delta.index
+
+                        # Initialize accumulator for this tool call
+                        if index not in tool_call_accumulator:
+                            tool_call_accumulator[index] = {
+                                "id": "",
+                                "name": "",
+                                "arguments": "",
+                            }
+
+                        # Accumulate tool call data
+                        if tc_delta.id:
+                            tool_call_accumulator[index]["id"] = tc_delta.id
+                        if tc_delta.function:
+                            if tc_delta.function.name:
+                                tool_call_accumulator[index]["name"] += (
+                                    tc_delta.function.name
+                                )
+                            if tc_delta.function.arguments:
+                                tool_call_accumulator[index]["arguments"] += (
+                                    tc_delta.function.arguments
+                                )
+
+            # If we accumulated tool calls, yield them as a complete response
+            if has_tool_calls:
+                tool_calls = []
+                for index in sorted(tool_call_accumulator.keys()):
+                    acc = tool_call_accumulator[index]
+                    tool_calls.append(
+                        ToolCall(
+                            id=acc["id"],
+                            name=acc["name"],
+                            arguments=acc["arguments"],
+                        )
+                    )
+
+                yield LLMResponse(
+                    content="".join(content_parts) if content_parts else None,
+                    tool_calls=tool_calls,
+                )
 
         except Exception as e:
             # Convert OpenAI errors to our error types

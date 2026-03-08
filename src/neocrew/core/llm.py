@@ -182,28 +182,27 @@ class LLMProvider(ABC):
         self,
         messages: list[ChatMessage],
         tools: list[ToolDefinition] | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[str | LLMResponse]:
         """
         Send a chat request to the LLM with streaming.
 
         This method streams the response token by token as they're generated
-        by the LLM. This is useful for real-time UIs where you want to show
-        the response as it's being generated.
+        by the LLM. It supports both text streaming and tool calling.
+
+        For text responses, yields string chunks as they arrive.
+        For tool calls, accumulates the tool call data and yields a complete
+        LLMResponse when the tool call is fully received.
 
         Args:
             messages: List of conversation messages
             tools: Optional list of tools the LLM can use
 
         Yields:
-            Text chunks (tokens) as they arrive from the LLM.
+            - str: Text chunks for regular responses
+            - LLMResponse: Complete response containing tool calls
 
         Raises:
             LLMError: If the API call fails or returns an error
-
-        Note:
-            Tool calls during streaming are not yet supported. If the model
-            wants to call tools, it will need to be handled via the
-            non-streaming chat() method.
         """
         pass
 

@@ -151,11 +151,14 @@ class Agent:
         Run the agent with streaming response.
 
         This method streams the response token by token as they're generated
-        by the LLM. This is useful for real-time UIs where you want to show
-        the response as it's being generated.
+        by the LLM. It also supports tool calling - if the LLM decides to
+        call tools, they will be executed and the final response will be streamed.
 
-        Note: Tool calling is not supported in streaming mode. If the agent
-        has tools registered, this method will not use them.
+        The streaming flow:
+        1. Stream text tokens as they arrive
+        2. If tool calls are detected, accumulate them
+        3. Execute the tools
+        4. Stream the final response after tool execution
 
         Args:
             message: The user's input message
@@ -164,30 +167,94 @@ class Agent:
             Text chunks (tokens) as they arrive from the LLM.
 
         Example:
-            async for chunk in agent.run_stream("Tell me a story"):
+            async for chunk in agent.run_stream("What's the weather in Seoul?"):
                 print(chunk, end="", flush=True)
         """
         # Add user message to memory
         self.memory.add_message(role="user", content=message)
 
-        # Get conversation history
-        messages = self.memory.get_messages()
+        # Execute the streaming conversation loop
+        async for chunk in self._execute_stream_loop():
+            yield chunk
 
-        # Stream the response
-        full_response = ""
-        try:
-            async for chunk in self.provider.chat_stream(messages=messages):
-                full_response += chunk
-                yield chunk
+    async def _execute_stream_loop(self) -> AsyncIterator[str]:
+        """
+        Core streaming execution loop with tool support.
 
-            # Add the complete response to memory
-            self.memory.add_message(role="assistant", content=full_response)
+        This method handles the complexity of streaming with potential tool calls:
+        - Streams text responses token by token
+        - Detects and handles tool calls
+        - Executes tools and continues streaming the final response
+        """
+        while True:
+            # Get conversation history
+            messages = self.memory.get_messages()
 
-        except LLMError as e:
-            # Handle LLM errors gracefully
-            error_msg = f"I encountered an error: {e}"
-            self.memory.add_message(role="assistant", content=error_msg)
-            yield error_msg
+            # Get available tools
+            tools = self.tool_registry.get_tool_definitions()
+            if not self.provider.supports_tools():
+                tools = []
+
+            # Stream the response
+            full_content = ""
+            tool_calls: list[ToolCall] = []
+
+            try:
+                async for event in self.provider.chat_stream(
+                    messages=messages,
+                    tools=tools if tools else None,
+                ):
+                    if isinstance(event, str):
+                        # Text chunk - yield it immediately
+                        full_content += event
+                        yield event
+                    elif isinstance(event, LLMResponse):
+                        # Complete response with potential tool calls
+                        if event.content:
+                            full_content = event.content
+                        tool_calls = event.tool_calls
+
+            except LLMError as e:
+                # Handle LLM errors gracefully
+                error_msg = f"I encountered an error: {e}"
+                self.memory.add_message(role="assistant", content=error_msg)
+                yield error_msg
+                return
+
+            # Handle tool calls if any
+            if tool_calls:
+                # Add the assistant's message with tool calls to memory
+                tool_calls_data = []
+                for tc in tool_calls:
+                    tool_calls_data.append(
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": tc.arguments,
+                            },
+                        }
+                    )
+
+                self.memory.add_message(
+                    role="assistant",
+                    content=full_content or "",
+                    tool_calls=tool_calls_data,
+                )
+
+                # Execute each tool call
+                for tool_call in tool_calls:
+                    await self._execute_tool_call(tool_call)
+
+                # Continue the loop to get the final response after tool execution
+                # The next iteration will send the tool results to the LLM
+                continue
+
+            # No tool calls - we're done
+            if full_content:
+                self.memory.add_message(role="assistant", content=full_content)
+            return
 
     async def _execute_loop(self) -> str:
         """
