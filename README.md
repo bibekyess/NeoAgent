@@ -1,4 +1,4 @@
-NeoAgent: NeoALI in house AI Agentic Framework
+## NeoAgent: Python based Agentic Framework
 
 
 This is a simple experimentation repository to intialize an agent and then execute custom functions. We try to use the commercially hosted slms.
